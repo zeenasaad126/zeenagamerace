@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>لعبة سباق المسارات</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        body {
+            background-color: #1a1a1a;
+            color: #ffffff;
+            font-family: system-ui, -apple-system, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 400px;
+            height: 600px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            border-radius: 8px;
+            overflow: hidden;
+            background: #333;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        .hud {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            right: 10px;
+            display: flex;
+            justify-content: space-between;
+            font-size: 14px;
+            font-weight: bold;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 8px 12px;
+            border-radius: 6px;
+            pointer-events: none;
+            z-index: 5;
+        }
+        .overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.85);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 15px;
+            z-index: 10;
+        }
+        .overlay.hidden {
+            display: none;
+        }
+        .overlay h1 {
+            font-size: 24px;
+            color: #f39c12;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+        }
+        .overlay p {
+            font-size: 16px;
+            color: #ecf0f1;
+        }
+        .btn {
+            background: #e67e22;
+            color: white;
+            border: none;
+            padding: 12px 32px;
+            font-size: 18px;
+            font-weight: bold;
+            border-radius: 25px;
+            cursor: pointer;
+            box-shadow: 0 4px 10px rgba(230, 126, 34, 0.4);
+            transition: transform 0.1s, background 0.2s;
+        }
+        .btn:active {
+            transform: scale(0.95);
+            background: #d35400;
+        }
+        .controls {
+            display: flex;
+            width: 100%;
+            max-width: 400px;
+            height: 60px;
+            margin-top: 10px;
+            gap: 10px;
+        }
+        .touch-btn {
+            flex: 1;
+            background: #2c3e50;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 24px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            touch-action: manipulation;
+        }
+        .touch-btn:active {
+            background: #34495e;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <div class="hud">
+            <div>المسافة: <span id="hud-distance">0</span>m</div>
+            <div>السرعة: <span id="hud-speed">1.0</span>x</div>
+            <div>الأفضل: <span id="hud-best">0</span>m</div>
+        </div>
+
+        <div id="overlay" class="overlay">
+            <h1 id="overlay-title">سباق المسارات</h1>
+            <p id="overlay-desc">تجنب السيارات واستمر في القيادة!</p>
+            <button id="start-btn" class="btn">ابدأ اللعب</button>
+        </div>
+
+        <canvas id="gameCanvas" width="400" height="600"></canvas>
+    </div>
+
+    <div class="controls">
+        <button id="btn-left" class="touch-btn">❯</button>
+        <button id="btn-right" class="touch-btn">❮</button>
+    </div>
+
+    <script>
+        // --- GAME CONFIGURATION ---
+        const LANES_COUNT = 3;
+        const INITIAL_SPEED = 300; // pixels per second
+        const MAX_SPEED = 900;
+        const SPEED_INCREASE_RATE = 15; // speed increase per second
+        const CAR_WIDTH = 50;
+        const CAR_HEIGHT = 90;
+        const LANE_TRANSITION_SPEED = 12; // Lerp speed for smooth movement
+        const MIN_SPAWN_GAP = 220; // Distance between rows of obstacles
+
+        // --- GAME STATE VARIABLES ---
+        let canvas = document.getElementById('gameCanvas');
+        let ctx = canvas.getContext('2d');
+
+        let distance = 0;
+        let currentSpeed = INITIAL_SPEED;
+        let bestDistance = 0;
+        let isRunning = false;
+        let animationFrameId = null;
+        let lastTime = 0;
+        let roadOffset = 0;
+
+        // Player State
+        let currentLane = 1; // 0: Left, 1: Center, 2: Right
+        let playerX = 0;
+        let playerY = 0;
+
+        // Obstacles Array
+        let obstacles = [];
+        let distanceSinceLastSpawn = 0;
+
+        // UI Elements
+        const hudDistance = document.getElementById('hud-distance');
+        const hudSpeed = document.getElementById('hud-speed');
+        const hudBest = document.getElementById('hud-best');
+        const overlay = document.getElementById('overlay');
+        const overlayTitle = document.getElementById('overlay-title');
+        const overlayDesc = document.getElementById('overlay-desc');
+        const startBtn = document.getElementById('start-btn');
+
+        const laneWidth = canvas.width / LANES_COUNT;
+
+        // --- UTILITY FUNCTIONS ---
+        function getLaneCenterX(laneIndex) {
+            return (laneIndex * laneWidth) + (laneWidth / 2);
+        }
+
+        // --- DRAWING FUNCTIONS ---
+        function drawRoad() {
+            // Road background
+            ctx.fillStyle = '#3a3a3a';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Side borders
+            ctx.fillStyle = '#e74c3c';
+            ctx.fillRect(0, 0, 8, canvas.height);
+            ctx.fillRect(canvas.width - 8, 0, 8, canvas.height);
+
+            // Dashed Lane Dividers
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 4;
+            ctx.setLineDash([20, 20]);
+            ctx.lineDashOffset = -roadOffset;
+
+            for (let i = 1; i < LANES_COUNT; i++) {
+                ctx.beginPath();
+                ctx.moveTo(i * laneWidth, 0);
+                ctx.lineTo(i * laneWidth, canvas.height);
+                ctx.stroke();
+            }
+            ctx.setLineDash([]); // Reset line dash
+        }
+
+        function drawCar(x, y, color, isPlayer = false) {
+            ctx.save();
+            ctx.translate(x, y);
+
+            // Main Body
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.roundRect(-CAR_WIDTH / 2, -CAR_HEIGHT / 2, CAR_WIDTH, CAR_HEIGHT, 8);
+            ctx.fill();
+
+            // Roof / Windshield area
+            ctx.fillStyle = '#111';
+            ctx.fillRect(-CAR_WIDTH / 2 + 5, -CAR_HEIGHT / 2 + 20, CAR_WIDTH - 10, CAR_HEIGHT - 40);
+
+            // Lights
+            ctx.fillStyle = isPlayer ? '#f1c40f' : '#e74c3c';
+            const lightY = isPlayer ? -CAR_HEIGHT / 2 + 3 : CAR_HEIGHT / 2 - 7;
+            ctx.fillRect(-CAR_WIDTH / 2 + 6, lightY, 10, 4);
+            ctx.fillRect(CAR_WIDTH / 2 - 16, lightY, 10, 4);
+
+            ctx.restore();
+        }
+
+        // --- GAME LOGIC & LOOPS ---
+        function resetGame() {
+            // Cancel any pending frame before starting
+            if (animationFrameId !== null) {
+                cancelAnimationFrame(animationFrameId);
+                animationFrameId = null;
+            }
+
+            distance = 0;
+            currentSpeed = INITIAL_SPEED;
+            currentLane = 1;
+            playerX = getLaneCenterX(currentLane);
+            playerY = canvas.height - CAR_HEIGHT;
+            obstacles = [];
+            distanceSinceLastSpawn = MIN_SPAWN_GAP;
+            roadOffset = 0;
+            lastTime = 0;
+        }
+
+        function spawnObstacles() {
+            // Guarantee at least one lane is left open
+            const availableLanes = [0, 1, 2];
+            const safeLane = Math.floor(Math.random() * LANES_COUNT);
+            const lanesToSpawn = availableLanes.filter(lane => lane !== safeLane);
+
+            // Decide to spawn 1 or 2 cars
+            const countToSpawn = Math.random() > 0.5 ? 1 : lanesToSpawn.length;
+            
+            // Shuffle and pick lanes
+            lanesToSpawn.sort(() => Math.random() - 0.5);
+
+            for (let i = 0; i < countToSpawn; i++) {
+                const lane = lanesToSpawn[i];
+                obstacles.push({
+                    x: getLaneCenterX(lane),
+                    y: -CAR_HEIGHT,
+                    color: '#e74c3c'
+                });
+            }
+        }
+
+        function checkCollision(player, obstacle) {
+            // Reduced hitbox size for forgiving gameplay
+            const hitMarginX = 8;
+            const hitMarginY = 12;
+
+            const pLeft = player.x - (CAR_WIDTH / 2) + hitMarginX;
+            const pRight = player.x + (CAR_WIDTH / 2) - hitMarginX;
+            const pTop = player.y - (CAR_HEIGHT / 2) + hitMarginY;
+            const pBottom = player.y + (CAR_HEIGHT / 2) - hitMarginY;
+
+            const oLeft = obstacle.x - (CAR_WIDTH / 2) + hitMarginX;
+            const oRight = obstacle.x + (CAR_WIDTH / 2) - hitMarginX;
+            const oTop = obstacle.y - (CAR_HEIGHT / 2) + hitMarginY;
+            const oBottom = obstacle.y + (CAR_HEIGHT / 2) - hitMarginY;
+
+            return !(pRight < oLeft || pLeft > oRight || pBottom < oTop || pTop > oBottom);
+        }
+
+        function update(deltaTime) {
+            // Increase Speed
+            if (currentSpeed < MAX_SPEED) {
+                currentSpeed += SPEED_INCREASE_RATE * deltaTime;
+            }
+
+            // Update Distance & Road Animation
+            const distanceDelta = currentSpeed * deltaTime;
+            distance += distanceDelta / 10;
+            roadOffset = (roadOffset + distanceDelta) % 40;
+
+            // Update Player Position (Smooth Transition)
+            const targetX = getLaneCenterX(currentLane);
+            playerX += (targetX - playerX) * LANE_TRANSITION_SPEED * deltaTime;
+
+            // Manage Obstacles Spawning
+            distanceSinceLastSpawn += distanceDelta;
+            if (distanceSinceLastSpawn >= MIN_SPAWN_GAP) {
+                spawnObstacles();
+                distanceSinceLastSpawn = 0;
+            }
+
+            // Update Obstacles Movement & Collision
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                let obs = obstacles[i];
+                obs.y += distanceDelta;
+
+                // Check collision
+                if (checkCollision({ x: playerX, y: playerY }, obs)) {
+                    endGame();
+                    return;
+                }
+
+                // Remove out-of-bounds obstacles
+                if (obs.y > canvas.height + CAR_HEIGHT) {
+                    obstacles.splice(i, 1);
+                }
+            }
+
+            // Update HUD
+            hudDistance.textContent = Math.floor(distance);
+            hudSpeed.textContent = (currentSpeed / INITIAL_SPEED).toFixed(1);
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawRoad();
+
+            // Draw Obstacles
+            obstacles.forEach(obs => drawCar(obs.x, obs.y, obs.color, false));
+
+            // Draw Player
+            drawCar(playerX, playerY, '#2ecc71', true);
+        }
+
+        function gameLoop(timestamp) {
+            if (!isRunning) return;
+
+            if (!lastTime) lastTime = timestamp;
+            
+            // Calculate Delta Time in seconds
+            let deltaTime = (timestamp - lastTime) / 1000;
+            lastTime = timestamp;
+
+            // Cap Delta Time to avoid teleportation when tab is inactive
+            if (deltaTime > 0.1) deltaTime = 0.1;
+
+            update(deltaTime);
+            draw();
+
+            if (isRunning) {
+                animationFrameId = requestAnimationFrame(gameLoop);
+            }
+        }
+
+        function startGame() {
+            resetGame();
+            isRunning = true;
+            overlay.classList.add('hidden');
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+
+        function endGame() {
+            isRunning = false;
+            if (animationFrameId !== null) {
+                cancelAnimationFrame(animationFrameId);
+                animationFrameId = null;
+            }
+
+            const finalDistance = Math.floor(distance);
+            if (finalDistance > bestDistance) {
+                bestDistance = finalDistance;
+                hudBest.textContent = bestDistance;
+            }
+
+            overlayTitle.textContent = 'انتهت اللعبة!';
+            overlayDesc.textContent = `المسافة المقطوعة: ${finalDistance} متر`;
+            startBtn.textContent = 'أعد اللعب';
+            overlay.classList.remove('hidden');
+        }
+
+        // --- CONTROLS & INPUT HANDLING ---
+        function moveLeft() {
+            if (currentLane > 0) currentLane--;
+        }
+
+        function moveRight() {
+            if (currentLane < LANES_COUNT - 1) currentLane++;
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (!isRunning) return;
+            if (e.key === 'ArrowLeft') moveLeft();
+            if (e.key === 'ArrowRight') moveRight();
+        });
+
+        document.getElementById('btn-left').addEventListener('click', () => {
+            if (isRunning) moveLeft();
+        });
+
+        document.getElementById('btn-right').addEventListener('click', () => {
+            if (isRunning) moveRight();
+        });
+
+        // Touch Swipe Controls
+        let touchStartX = 0;
+        canvas.addEventListener('touchstart', (e) => {
+            touchStartX = e.touches[0].clientX;
+        }, { passive: true });
+
+        canvas.addEventListener('touchend', (e) => {
+            if (!isRunning) return;
+            let touchEndX = e.changedTouches[0].clientX;
+            let diffX = touchEndX - touchStartX;
+
+            if (Math.abs(diffX) > 30) {
+                if (diffX > 0) moveRight();
+                else moveLeft();
+            }
+        }, { passive: true });
+
+        startBtn.addEventListener('click', startGame);
+
+        // Initial Draw Setup
+        resetGame();
+        draw();
+    </script>
+</body>
+</html>
